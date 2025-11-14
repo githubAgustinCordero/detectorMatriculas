@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Detector de Matrículas Españolas</title>
+    <meta charset="utf-8">
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            text-align: center;
+            background-color: #f0f2f5;
+            padding: 20px;
+        }
+        h1 {
+            color: #333;
+        }
+        #controls {
+            margin: 20px auto;
+        }
+        select, button {
+            padding: 10px;
+            font-size: 1em;
+            border-radius: 5px;
+            border: 1px solid #ccc;
+            cursor: pointer;
+        }
+        #video-container {
+            position: relative;
+            margin: 20px auto;
+            border: 2px solid #555;
+            border-radius: 8px;
+            overflow: hidden;
+            width: 100%;
+            max-width: 600px;
+        }
+        #webcam {
+            display: block;
+            width: 100%;
+            height: auto;
+        }
+        #capture-image {
+            display: none;
+            max-width: 100%;
+            margin-top: 10px;
+            border-radius: 8px;
+        }
+        #text-output-container {
+            margin-top: 30px;
+            text-align: left;
+            border: 1px solid #ddd;
+            padding: 15px;
+            background-color: #fff;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        #detected-text {
+            font-size: 1.5em;
+            font-weight: bold;
+            color: #007BFF;
+            white-space: pre-wrap;
+        }
+        #status {
+            margin-top: 10px;
+            color: #888;
+        }
+        canvas {
+            display: none;
+        }
+        #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            pointer-events: none;
+        }
+        #frame {
+            border: 3px solid red;
+            box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.5);
+            width: 80%;
+            height: 15%;
+        }
+    </style>
+    <script src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js'></script>
+</head>
+<body>
+    <h1>Detector de Matrículas Españolas</h1>
+    
+    <div id="controls">
+        <label for="cameraSelect">Seleccionar Cámara:</label>
+        <select id="cameraSelect"></select>
+        <button id="captureBtn">Capturar Matrícula</button>
+    </div>
+
+    <div id="video-container">
+        <video id="webcam" autoplay playsinline></video>
+        <img id="capture-image" style="display:none;" />
+        <div id="overlay">
+            <div id="frame"></div>
+        </div>
+    </div>
+    <p id="status">Buscando cámaras disponibles...</p>
+    
+    <div id="text-output-container">
+        <h3>Matrícula Detectada</h3>
+        <p id="detected-text">La matrícula aparecerá aquí...</p>
+    </div>
+
+    <canvas id="canvas"></canvas>
+
+    <script>
+        const video = document.getElementById('webcam');
+        const canvas = document.getElementById('canvas');
+        const context = canvas.getContext('2d');
+        const statusEl = document.getElementById('status');
+        const detectedTextEl = document.getElementById('detected-text');
+        const cameraSelect = document.getElementById('cameraSelect');
+        const captureBtn = document.getElementById('captureBtn');
+        const captureImage = document.getElementById('capture-image');
+        const frame = document.getElementById('frame');
+        
+        // Define las dimensiones relativas del marco
+        const FRAME_WIDTH_PERCENT = 0.8; // 80% del ancho del video
+        const FRAME_HEIGHT_PERCENT = 0.15; // 15% del alto del video
+
+        let currentStream = null;
+
+        // Función para binarizar la imagen y aumentar el contraste
+        function preprocessImage(imageData) {
+            const data = imageData.data;
+            const threshold = 128;
+            for (let i = 0; i < data.length; i += 4) {
+                const avg = (data[i] + data[i + 1] + data[i + 2]) / 3;
+                data[i] = data[i + 1] = data[i + 2] = avg > threshold ? 255 : 0;
+            }
+            return imageData;
+        }
+
+        async function getCameras() {
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const videoDevices = devices.filter(device => device.kind === 'videoinput');
+                if (videoDevices.length > 0) {
+                    videoDevices.forEach((device, index) => {
+                        const option = document.createElement('option');
+                        option.value = device.deviceId;
+                        option.text = device.label || `Cámara ${index + 1}`;
+                        cameraSelect.appendChild(option);
+                    });
+                    statusEl.textContent = 'Cámaras encontradas. Enmarca la matrícula en el cuadro rojo.';
+                    setupCamera(videoDevices[0].deviceId);
+                } else {
+                    statusEl.textContent = 'No se encontraron cámaras.';
+                }
+            } catch (error) {
+                console.error('Error al listar las cámaras:', error);
+                statusEl.textContent = 'Error: No se pudo acceder a las cámaras.';
+            }
+        }
+
+        async function setupCamera(deviceId) {
+            if (currentStream) {
+                currentStream.getTracks().forEach(track => track.stop());
+            }
+            const constraints = { video: { deviceId: deviceId ? { exact: deviceId } : undefined } };
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia(constraints);
+                currentStream = stream;
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    video.play();
+                };
+            } catch (error) {
+                console.error('Error al iniciar la cámara:', error);
+                statusEl.textContent = 'Error: No se pudo iniciar la cámara seleccionada.';
+            }
+        }
+
+        captureBtn.addEventListener('click', async () => {
+            if (video.readyState !== 4) {
+                alert('La cámara no está lista.');
+                return;
+            }
+
+            // Validar que las dimensiones del video están disponibles
+            if (video.videoWidth === 0 || video.videoHeight === 0) {
+                statusEl.textContent = 'Error: Las dimensiones de la cámara no están disponibles.';
+                console.error('Las dimensiones de la cámara son 0.');
+                return;
+            }
+            
+            statusEl.textContent = 'Capturando imagen...';
+            detectedTextEl.textContent = '';
+            
+            video.style.display = 'none';
+            captureImage.style.display = 'block';
+
+            // Calcular las dimensiones y posición del recorte basándose en las dimensiones del video
+            const videoWidth = video.videoWidth;
+            const videoHeight = video.videoHeight;
+            const cropWidth = videoWidth * FRAME_WIDTH_PERCENT;
+            const cropHeight = videoHeight * FRAME_HEIGHT_PERCENT;
+            const cropX = (videoWidth - cropWidth) / 2;
+            const cropY = (videoHeight - cropHeight) / 2;
+            
+            // Dibujar solo la región de la matrícula en el canvas
+            canvas.width = cropWidth;
+            canvas.height = cropHeight;
+            context.drawImage(video, cropX, cropY, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
+            
+            const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+            const preprocessedImageData = preprocessImage(imageData);
+            context.putImageData(preprocessedImageData, 0, 0);
+
+            const processedImageUrl = canvas.toDataURL('image/jpeg');
+            captureImage.src = processedImageUrl;
+            
+            statusEl.textContent = 'Procesando matrícula...';
+            
+            try {
+                const response = await fetch(processedImageUrl);
+                const imageBlob = await response.blob();
+
+                // Definir los caracteres permitidos para una matrícula española
+                const charWhitelist = '0123456789BCDFGHJKLMNPRSTVWXYZ';
+
+                const { data: { text } } = await Tesseract.recognize(
+                    imageBlob,
+                    'eng',
+                    { 
+                        tessedit_char_whitelist: charWhitelist,
+                        psm: 8 
+                    }
+                );
+                
+                const cleanedText = text.replace(/[^A-Z0-9]/g, '');
+
+                if (cleanedText.length >= 7) {
+                    detectedTextEl.textContent = cleanedText.slice(0, 7);
+                    statusEl.textContent = 'Matrícula detectada. Presiona de nuevo para capturar.';
+                } else {
+                    detectedTextEl.textContent = 'No se detectó una matrícula válida.';
+                    statusEl.textContent = 'Intenta de nuevo. Asegúrate de que la matrícula está bien encuadrada.';
+                }
+
+            } catch (error) {
+                statusEl.textContent = 'Error al procesar la imagen.';
+                console.error('Error en el OCR:', error);
+            }
+        });
+
+        cameraSelect.addEventListener('change', (event) => {
+            setupCamera(event.target.value);
+            video.style.display = 'block';
+            captureImage.style.display = 'none';
+        });
+
+        getCameras();
+    </script>
+</body>
+</html>
